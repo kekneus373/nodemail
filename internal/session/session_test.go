@@ -127,3 +127,27 @@ func TestTwoNodesExchangeFile(t *testing.T) {
 		t.Fatalf("archived payload mismatch")
 	}
 }
+
+func TestTransferIDValidation(t *testing.T) {
+	valid := []string{
+		"tr-0123456789abcdef0123456789abcdef",
+		"tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	for _, id := range valid {
+		if err := validTransferID(id); err != nil {
+			t.Fatalf("valid ID rejected: %s", id)
+		}
+	}
+	invalid := []string{
+		"",
+		"../escape",
+		"tr-../../outside",
+		"anything",
+		"tr-ABC",
+	}
+	for _, id := range invalid {
+		if err := validTransferID(id); err == nil {
+			t.Fatalf("invalid ID accepted: %q", id)
+		}
+	}
+}

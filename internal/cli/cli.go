@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"nodemail/internal/config"
 	"nodemail/internal/identity"
@@ -19,6 +20,7 @@ import (
 	"nodemail/internal/scheduler"
 	"nodemail/internal/session"
 	"nodemail/internal/storage"
+	"nodemail/internal/tui"
 )
 
 var configPath string
@@ -63,6 +65,8 @@ func rootCommand() (*cobra.Command, error) {
 	root.AddCommand(transferCommand())
 	root.AddCommand(startCommand())
 	root.AddCommand(pollCommand())
+	root.AddCommand(liveCommand())
+	root.AddCommand(backupCommand())
 	return root, nil
 }
 
@@ -482,6 +486,73 @@ func pollCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&peerNodeID, "to", "", "peer node ID")
+	return command
+}
+
+func liveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "live",
+		Short: "Display the NodeMail terminal dashboard",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			id, err := identity.Load(cfg.Identity.PrivateKey)
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			model := tui.New(cfg, store, id.NodeID)
+			program := tea.NewProgram(model, tea.WithAltScreen())
+			_, err = program.Run()
+			return err
+		},
+	}
+}
+
+func backupCommand() *cobra.Command {
+	var destination string
+	command := &cobra.Command{
+		Use:   "backup",
+		Short: "Create a durable backup of configuration and transfer metadata",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			if destination == "" {
+				destination = filepath.Join(filepath.Dir(configPath), "backups",
+					time.Now().UTC().Format("20060102T150405Z"))
+			}
+			if err := os.MkdirAll(destination, 0o700); err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			if err := store.Backup(context.Background(), filepath.Join(destination, "nodemail.db")); err != nil {
+				return err
+			}
+			data, err := os.ReadFile(configPath)
+			if err != nil {
+				return err
+			}
+			configBackup := filepath.Join(destination, "config.yaml")
+			if err := os.WriteFile(configBackup, data, 0o600); err != nil {
+				return err
+			}
+			fmt.Printf("Backup created at %s\n", destination)
+			return nil
+		},
+	}
+	command.Flags().StringVar(&destination, "destination", "", "backup directory")
 	return command
 }
 

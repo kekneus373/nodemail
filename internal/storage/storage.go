@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,14 @@ type Transfer struct {
 	BytesTransferred int64
 	CreatedAt        string
 	UpdatedAt        string
+}
+
+type QueueStats struct {
+	PendingOutgoing int
+	PendingIncoming int
+	UploadedBytes   int64
+	DownloadedBytes int64
+	InProgress      int
 }
 
 var ErrDuplicate = errors.New("duplicate transfer")
@@ -399,6 +408,47 @@ func (s *Store) RecoverInterruptedTransfers(ctx context.Context) (int, error) {
 	return int(affected), nil
 }
 
+func (s *Store) Backup(ctx context.Context, destination string) error {
+	if err := s.db.PingContext(ctx); err != nil {
+		return err
+	}
+	sourcePath := ""
+	var seq int
+	var name string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &sourcePath); err != nil {
+		return err
+	}
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".backup-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, source); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, destination); err != nil {
+		return err
+	}
+	return nil
+}
+
 func scanTransfer(row interface {
 	Scan(dest ...any) error
 }) (*Transfer, error) {
@@ -462,4 +512,31 @@ func (s *Store) ListQueue(ctx context.Context, direction, status string) ([]Tran
 		transfers = append(transfers, transfer)
 	}
 	return transfers, rows.Err()
+}
+
+func (s *Store) QueueStats(ctx context.Context) (QueueStats, error) {
+	var stats QueueStats
+	rows := [][2]any{}
+	_ = rows
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM queue_entries WHERE direction='outgoing' AND status='pending'`).Scan(&stats.PendingOutgoing); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM queue_entries WHERE direction='incoming' AND status='pending'`).Scan(&stats.PendingIncoming); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM queue_entries WHERE status='in_progress'`).Scan(&stats.InProgress); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(bytes_transferred),0) FROM queue_entries WHERE direction='outgoing'`).Scan(&stats.UploadedBytes); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(bytes_transferred),0) FROM queue_entries WHERE direction='incoming'`).Scan(&stats.DownloadedBytes); err != nil {
+		return stats, err
+	}
+	return stats, nil
 }

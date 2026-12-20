@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"nodemail/internal/config"
@@ -106,11 +108,40 @@ func peerCertificateNodeID(conn net.Conn) (string, error) {
 	return state.PeerCertificates[0].Subject.CommonName, nil
 }
 
+var safeTransferID = regexp.MustCompile(`^tr-[0-9a-f]{32}$`)
+
+func validTransferID(id string) error {
+	if !safeTransferID.MatchString(id) {
+		return fmt.Errorf("invalid transfer ID")
+	}
+	return nil
+}
+
+func safeJoin(baseDir, name string) (string, error) {
+	base, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	candidate, err := filepath.Abs(filepath.Join(base, filepath.Clean(name)))
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(base, candidate)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes storage directory")
+	}
+	return candidate, nil
+}
+
 func (s *Server) writeError(conn net.Conn, message string) {
 	_ = protocol.Write(conn, protocol.Message{Type: "ERROR", Message: message})
 }
 
 func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Message) {
+	if err := validTransferID(offer.TransferID); err != nil {
+		s.writeError(conn, err.Error())
+		return
+	}
 	stagingDir := filepath.Join(s.cfg.Storage.Spool, "incoming")
 	if err := storage.EnsureDirectories(stagingDir); err != nil {
 		s.writeError(conn, err.Error())
@@ -128,7 +159,7 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 				})
 				return
 			}
-			offset, statErr := os.Stat(filepath.Join(stagingDir, offer.TransferID+".part"))
+			offset, statErr := os.Stat(existing.StagedPath)
 			resumeOffset := int64(0)
 			if statErr == nil {
 				resumeOffset = offset.Size()
@@ -143,7 +174,7 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 	}
 	_ = transfer
 	if offer.Size == 0 {
-		file, err := os.Create(filepath.Join(stagingDir, offer.TransferID+".part"))
+		file, err := os.Create(transfer.StagedPath)
 		if err != nil {
 			s.writeError(conn, err.Error())
 			return
@@ -152,7 +183,7 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 			s.writeError(conn, err.Error())
 			return
 		}
-		if err := s.verifyAndComplete(transfer, filepath.Join(stagingDir, offer.TransferID+".part")); err != nil {
+		if err := s.verifyAndComplete(transfer, transfer.StagedPath); err != nil {
 			_ = s.store.UpdateTransferStatus(context.Background(), transfer.ID, "failed", err.Error())
 			s.writeError(conn, err.Error())
 			return
@@ -168,15 +199,31 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 }
 
 func (s *Server) handleData(conn net.Conn, peerNodeID string, data protocol.Message) {
+	if err := validTransferID(data.TransferID); err != nil {
+		s.writeError(conn, err.Error())
+		return
+	}
 	stagingDir := filepath.Join(s.cfg.Storage.Spool, "incoming")
-	stagedPath := filepath.Join(stagingDir, data.TransferID+".part")
+	transfer, err := s.store.Inspect(context.Background(), data.TransferID)
+	if err != nil {
+		s.writeError(conn, err.Error())
+		return
+	}
+	if transfer.Direction != "incoming" || transfer.PeerNodeID != peerNodeID {
+		s.writeError(conn, "transfer does not belong to authenticated peer")
+		return
+	}
+	stagedPath, err := safeJoin(stagingDir, filepath.Base(transfer.StagedPath))
+	if err != nil {
+		s.writeError(conn, err.Error())
+		return
+	}
 	current, statErr := os.Stat(stagedPath)
 	currentSize := int64(0)
 	if statErr == nil {
 		currentSize = current.Size()
 	}
-	existing, inspectErr := s.store.Inspect(context.Background(), data.TransferID)
-	if inspectErr == nil && existing.Status == "completed" {
+	if transfer.Status == "completed" {
 		_ = protocol.Write(conn, protocol.Message{
 			Type: "ACK", TransferID: data.TransferID, Status: "completed",
 		})
@@ -212,13 +259,6 @@ func (s *Server) handleData(conn net.Conn, peerNodeID string, data protocol.Mess
 	}
 	newOffset := data.Offset + int64(len(data.Data))
 	_ = s.store.SetTransferOffset(context.Background(), data.TransferID, newOffset)
-	_ = peerNodeID
-
-	transfer, err := s.store.Inspect(context.Background(), data.TransferID)
-	if err != nil {
-		s.writeError(conn, err.Error())
-		return
-	}
 	if data.Offset+int64(len(data.Data)) >= transfer.Size {
 		if err := s.verifyAndComplete(transfer, stagedPath); err != nil {
 			_ = s.store.UpdateTransferStatus(context.Background(), transfer.ID, "failed", err.Error())
@@ -261,7 +301,11 @@ func (s *Server) verifyAndComplete(transfer *storage.Transfer, stagedPath string
 	if err := storage.EnsureDirectories(s.cfg.Storage.Archive); err != nil {
 		return err
 	}
-	destination := filepath.Join(s.cfg.Storage.Archive, transfer.ID+"-"+filepath.Base(transfer.FileName))
+	destinationName := transfer.ID + "-" + filepath.Base(transfer.FileName)
+	destination, err := safeJoin(s.cfg.Storage.Archive, destinationName)
+	if err != nil {
+		return err
+	}
 	if err := os.Rename(stagedPath, destination); err != nil {
 		return err
 	}

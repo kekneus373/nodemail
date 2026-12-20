@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -193,5 +195,69 @@ func TestRecoverInterruptedTransfers(t *testing.T) {
 	}
 	if reloaded.Status != "pending" {
 		t.Fatalf("status = %q, want pending", reloaded.Status)
+	}
+}
+
+func TestBackupCreatesDatabaseCopy(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SetMetadata(context.Background(), "backup", "test"); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "backup", "nodemail.db")
+	if err := store.Backup(context.Background(), destination); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() == 0 {
+		t.Fatal("backup database is empty")
+	}
+}
+
+func TestConcurrentQueueRegistration(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			_, err := store.RegisterOutgoing(
+				context.Background(),
+				"nm1-peer",
+				"file-"+fmt.Sprintf("%d", index)+".bin",
+				"/spool/file",
+				1,
+				fmt.Sprintf("%064d", index),
+				50,
+			)
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue, err := store.ListQueue(context.Background(), "outgoing", "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queue) != 20 {
+		t.Fatalf("queue length = %d, want 20", len(queue))
 	}
 }

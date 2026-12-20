@@ -288,7 +288,7 @@ Implement sequentially. Do not skip milestones.
 
 ### MILESTONE 6 — Production readiness
 
-- Practical TUI (`nodemail live` - dashboard containing session status, UP/DL stats, queue, transfer progress and more (something similar to [T-Mail's TUI](.github/images.png)). Utilize related to this project keybindings from [original help file](.github/t-mail.hlp))
+- Practical TUI dashboard (`nodemail live` - daemon status, UP/DL stats, current transfer w/progress, queue list, time left for next action. Something similar to [T-Mail's TUI](.github/images.png). Introduce related to this project keybindings from the [original T-Mail help file](.github/t-mail.hlp))
 - Security review.
 - Performance testing.
 - Concurrent transfer testing.

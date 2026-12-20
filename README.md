@@ -77,5 +77,24 @@ scheduler:
 The daemon polls every registered peer concurrently up to the configured limit,
 recovers interrupted transfers at startup, and shuts down on SIGINT or SIGTERM.
 
+## Terminal dashboard
+
+```sh
+nodemail live
+```
+
+The dashboard shows node/listener state, UP/DL byte totals, queue counts,
+in-progress transfers, queue entries, and next scheduled poll time.
+
+## Backup
+
+```sh
+nodemail backup --destination /secure/backups/nodemail-2026
+```
+
+Deployment and recovery procedures are documented in
+[DEPLOYMENT.md](/home/wynz/CodeProjectsHP/nodemail/docs/DEPLOYMENT.md) and
+[BACKUP_RECOVERY.md](/home/wynz/CodeProjectsHP/nodemail/docs/BACKUP_RECOVERY.md).
+
 The default configuration is `~/.nodemail/config.yaml`. Use `--config` or
 `NODEMAIL_CONFIG` to select another node state directory.
