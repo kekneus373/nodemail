@@ -1,100 +1,238 @@
 # NodeMail
 
-NodeMail is a reliable asynchronous file transfer agent for independent nodes.
-Milestone 1 provides node initialization, persistent configuration, SQLite metadata,
-filesystem spool directories, structured logging, and an Ed25519 node identity.
-Milestone 2 adds a persistent outgoing/incoming queue, transfer lifecycle state,
-SHA-256 metadata, retry state, transfer history, and duplicate-safe registration.
-Milestone 3 adds a framed TCP protocol, mutually authenticated TLS 1.3 sessions,
-peer authorization, queue synchronization, chunked payload transfer, checksum
-verification, and atomic receipt archival.
-Milestone 4 persists transfer byte offsets, resumes at the receiver's acknowledged
-position, retries interrupted transfers with configurable delays, and records
-retry state across process restarts. Repeated chunks are acknowledged without
-duplicating receiver data.
+NodeMail is a Go-based, asynchronous file transfer agent for independent nodes.
+It combines a durable SQLite queue, Ed25519 node identity, mutually authenticated
+TLS 1.3 sessions, resumable chunked transfers, and unattended peer polling.
 
-## Build
+## Features
 
-NodeMail requires Go 1.23 or newer. This project follows the repository's classic
-Nix shell environment:
+- Persistent outgoing and incoming transfer queues
+- SHA-256 file metadata and duplicate-safe registration
+- Framed TCP protocol with peer authorization
+- Chunk acknowledgments and byte-offset resumption
+- Configurable retries and automatic startup recovery
+- Background listener and concurrent peer scheduler
+- Terminal dashboard for operational status
+- Linux and Windows release builds
 
-```sh
-nix-shell -p go --run 'go build ./...'
-```
+## Project milestones
 
-## Initialize a node
+| Milestone | Status | Summary |
+| --- | --- | --- |
+| 1. Foundation | Complete | Node initialization, YAML configuration, SQLite storage, filesystem spools, structured logging, CLI, and Ed25519 identity |
+| 2. Queue management | Complete | Durable queue state, transfer history, outgoing and incoming metadata, lifecycle tracking, and duplicate detection |
+| 3. Two-node communication | Complete | TCP framing, TLS 1.3 sessions, peer authentication, queue synchronization, and payload transfer |
+| 4. Reliability | Complete | Chunked transfer, acknowledgments, SHA-256 verification, persisted offsets, retries, and crash recovery |
+| 5. Automation | Complete | Background listener, automatic polling, configurable scheduling, unattended queue processing, and graceful shutdown |
+| 6. Production readiness | Complete | Terminal dashboard, deployment and backup documentation, network and reliability safeguards, and Linux/Windows packaging |
 
-```sh
-nix-shell -p go --run 'go run ./cmd/nodemail init'
-nix-shell -p go --run 'go run ./cmd/nodemail status'
-nix-shell -p go --run 'go run ./cmd/nodemail node list'
-```
+## Requirements
 
-Register an offline outgoing transfer:
+- Go 1.24 or newer
+- A writable NodeMail state directory
+- Network access to the configured listener and peer addresses
 
-```sh
-nix-shell -p go --run 'go run ./cmd/nodemail send --to nm1-peer /path/to/file'
-nix-shell -p go --run 'go run ./cmd/nodemail queue --direction outgoing'
-nix-shell -p go --run 'go run ./cmd/nodemail transfer list'
-nix-shell -p go --run 'go run ./cmd/nodemail transfer inspect <transfer-id>'
-```
-
-Register and connect independently running nodes:
+The Makefile uses the repository's classic Nix shell environment:
 
 ```sh
-nix-shell -p go --run 'go run ./cmd/nodemail start'
-nix-shell -p go --run 'go run ./cmd/nodemail node add nm1-peer --address 127.0.0.1:2777 --public-key <base64-ed25519-key>'
-nix-shell -p go --run 'go run ./cmd/nodemail poll --to nm1-peer'
+make test
+make build
+make build-linux
+make build-windows
 ```
 
-The peer public key is stored in the initialized configuration under
-`identity.public_key`.
+## Installation
 
-Reliability defaults can be configured in `config.yaml`:
+Build from source:
+
+```sh
+nix-shell -p go --run 'go build -o dist/nodemail ./cmd/nodemail'
+```
+
+Run directly through Go:
+
+```sh
+nix-shell -p go --run 'go run ./cmd/nodemail --help'
+```
+
+Prebuilt platform binaries are available in `dist/`.
+
+## Configuration
+
+The default configuration is `~/.nodemail/config.yaml`. A node-specific state
+directory can be selected with `--config <path>` or `NODEMAIL_CONFIG`.
+
+Initialize the default node:
+
+```sh
+nodemail init
+nodemail status
+```
+
+`nodemail init` creates the identity, database, spool, archive, and log paths
+shown in the generated configuration. A representative configuration is:
 
 ```yaml
+identity:
+  node_id: nm1-local
+  private_key: /home/user/.nodemail/identity/node.key
+  public_key: <base64-ed25519-public-key>
+
+storage:
+  database: /home/user/.nodemail/data/nodemail.db
+  spool: /home/user/.nodemail/spool
+  archive: /home/user/.nodemail/archive
+
+logging:
+  level: info
+  file: /home/user/.nodemail/logs/nodemail.log
+
+listen: 127.0.0.1:2777
+
+peers:
+  - node_id: nm1-peer
+    address: 127.0.0.1:2778
+    public_key: <peer-base64-ed25519-public-key>
+
 reliability:
   max_retries: 10
   retry_delay_seconds: 30
   chunk_size: 1048576
-```
 
-Milestone 5 runs the listener and peer scheduler unattended:
-
-```sh
-nix-shell -p go --run 'go run ./cmd/nodemail start'
-```
-
-Configure automatic polling in `config.yaml`:
-
-```yaml
 scheduler:
   poll_interval_seconds: 60
   poll_immediately: true
   max_concurrent_peers: 4
 ```
 
-The daemon polls every registered peer concurrently up to the configured limit,
-recovers interrupted transfers at startup, and shuts down on SIGINT or SIGTERM.
+Configuration notes:
 
-## Terminal dashboard
+- `identity.node_id` and `identity.private_key` identify this node.
+- `listen` is the TCP address used by the TLS listener.
+- Each peer requires a node ID, address, and Ed25519 public key.
+- `chunk_size` is the payload size in bytes.
+- `max_retries` and `retry_delay_seconds` control failure recovery.
+- The scheduler polls registered peers without exceeding `max_concurrent_peers`.
+
+The public key of a node is printed by `nodemail init` and `nodemail status`.
+
+## CLI workflow
+
+### Initialize and inspect a node
 
 ```sh
-nodemail live
+nodemail init
+nodemail status
+nodemail node list
 ```
 
-The dashboard shows node/listener state, UP/DL byte totals, queue counts,
-in-progress transfers, queue entries, and next scheduled poll time.
+`--force` replaces an existing node during initialization:
 
-## Backup
+```sh
+nodemail init --force
+```
+
+### Authorize a peer
+
+Exchange public keys out of band, then register each peer on every node:
+
+```sh
+nodemail node add nm1-peer \
+  --address 127.0.0.1:2778 \
+  --public-key <peer-base64-ed25519-public-key>
+```
+
+The peer key must match the key generated by the peer's NodeMail identity.
+Only registered peers are accepted for transfer sessions.
+
+### Queue a transfer
+
+```sh
+nodemail send --to nm1-peer --priority 50 /path/to/file
+```
+
+The source file is copied to the spool and its SHA-256 checksum is recorded.
+The transfer remains in the durable queue until delivery is complete.
+
+List and filter queue entries:
+
+```sh
+nodemail queue
+nodemail queue --direction outgoing
+nodemail queue --direction incoming --status pending
+```
+
+### Inspect transfer state
+
+```sh
+nodemail transfer list
+nodemail transfer inspect <transfer-id>
+```
+
+The inspection includes direction, peer, filename, size, checksum, status,
+priority, retry count, staged path, timestamps, and the last error.
+
+### Run a node
+
+Start the TLS listener and automatic peer scheduler:
+
+```sh
+nodemail start
+```
+
+The start workflow recovers interrupted transfers, accepts authorized incoming
+sessions, polls registered peers, and shuts down gracefully on SIGINT or SIGTERM.
+
+To trigger one peer synchronously instead of waiting for the scheduler:
+
+```sh
+nodemail poll --to nm1-peer
+```
+
+### Back up state
+
+Create a metadata and configuration backup:
 
 ```sh
 nodemail backup --destination /secure/backups/nodemail-2026
 ```
 
-Deployment and recovery procedures are documented in
-[DEPLOYMENT.md](/home/wynz/CodeProjectsHP/nodemail/docs/DEPLOYMENT.md) and
-[BACKUP_RECOVERY.md](/home/wynz/CodeProjectsHP/nodemail/docs/BACKUP_RECOVERY.md).
+Without `--destination`, NodeMail creates a timestamped directory beside the
+configured state directory.
 
-The default configuration is `~/.nodemail/config.yaml`. Use `--config` or
-`NODEMAIL_CONFIG` to select another node state directory.
+For complete recovery, back up the identity, database, spool, archive, logs, and
+configuration together. Stop the daemon before a filesystem-level backup.
+See [Deployment](/home/wynz/CodeProjectsHP/nodemail/docs/DEPLOYMENT.md)
+and [Backup and recovery](/home/wynz/CodeProjectsHP/nodemail/docs/BACKUP_RECOVERY.md).
+
+## Terminal dashboard
+
+Start the TUI from an initialized node:
+
+```sh
+nodemail live
+```
+
+The dashboard refreshes transfer and queue state once per second and displays:
+
+- Node ID, listener address, and uptime
+- Uploaded and downloaded byte totals
+- Pending outgoing and incoming counts
+- In-progress transfer count
+- Queue ID, direction, status, peer, and filename
+- Estimated time until the next scheduler poll
+
+Navigation:
+
+| Key | Action |
+| --- | --- |
+| `Up`, `k` | Move the queue cursor up |
+| `Down`, `j` | Move the queue cursor down |
+| `Home` | Select the first queue entry |
+| `End` | Select the last queue entry |
+| `Page Up` | Move up ten entries |
+| `Page Down` | Move down ten entries |
+| `q`, `Ctrl+C`, `Alt+Q`, `Alt+X` | Quit the dashboard |
+
+Run `nodemail live` in a separate terminal while `nodemail start` operates as
+the node daemon. The dashboard is read-only and does not replace the CLI.
