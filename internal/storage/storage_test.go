@@ -132,3 +132,35 @@ func TestIncomingQueueAndRetry(t *testing.T) {
 		t.Fatalf("next attempt = %q", reloaded.NextAttemptAt)
 	}
 }
+
+func TestTransferOffsetPersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nodemail.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer, err := store.RegisterOutgoing(context.Background(), "nm1-peer", "large.bin", "/spool/large", 4096, "offset123", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetTransferOffset(context.Background(), transfer.ID, 2048); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	offset, err := store.TransferOffset(context.Background(), transfer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offset != 2048 {
+		t.Fatalf("offset = %d, want 2048", offset)
+	}
+}

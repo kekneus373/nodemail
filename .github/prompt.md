@@ -189,7 +189,7 @@ Provide a practical command-line and terminal interface.
 Suggested commands:
 
 - `nodemail live`
-  - Dashboard containing session status, UP/DL stats, queue, transfer progress and more (something like [T-Mail TUI](.github/images.png))
+  - Dashboard containing session status, UP/DL stats, queue, transfer progress and more (something similar to [T-Mail's TUI](.github/images.png))
 - `nodemail init`
 - `nodemail start`
 - `nodemail stop`
@@ -288,6 +288,7 @@ Implement sequentially. Do not skip milestones.
 
 ### MILESTONE 6 — Production readiness
 
+- Practical TUI (`nodemail live` - dashboard containing session status, UP/DL stats, queue, transfer progress and more (something similar to [T-Mail's TUI](.github/images.png)). Utilize related to this project keybindings from [original help file](.github/t-mail.hlp))
 - Security review.
 - Performance testing.
 - Concurrent transfer testing.

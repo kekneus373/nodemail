@@ -20,20 +20,21 @@ type Store struct {
 }
 
 type Transfer struct {
-	ID            string
-	Direction     string
-	PeerNodeID    string
-	FileName      string
-	StagedPath    string
-	Size          int64
-	Checksum      string
-	Status        string
-	Priority      int
-	RetryCount    int
-	NextAttemptAt string
-	LastError     string
-	CreatedAt     string
-	UpdatedAt     string
+	ID               string
+	Direction        string
+	PeerNodeID       string
+	FileName         string
+	StagedPath       string
+	Size             int64
+	Checksum         string
+	Status           string
+	Priority         int
+	RetryCount       int
+	NextAttemptAt    string
+	LastError        string
+	BytesTransferred int64
+	CreatedAt        string
+	UpdatedAt        string
 }
 
 var ErrDuplicate = errors.New("duplicate transfer")
@@ -93,6 +94,7 @@ CREATE TABLE IF NOT EXISTS queue_entries (
 	retry_count INTEGER NOT NULL DEFAULT 0,
 	next_attempt_at TEXT,
 	last_error TEXT,
+	bytes_transferred INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -113,6 +115,32 @@ CREATE TABLE IF NOT EXISTS transfer_events (
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(queue_entries)`)
+	if err != nil {
+		return err
+	}
+	hasBytesTransferred := false
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "bytes_transferred" {
+			hasBytesTransferred = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasBytesTransferred {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE queue_entries ADD COLUMN bytes_transferred INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -318,6 +346,34 @@ func (s *Store) ScheduleRetry(ctx context.Context, transferID, message, nextAtte
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) SetTransferOffset(ctx context.Context, transferID string, offset int64) error {
+	updatedAt := nowUTC()
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE queue_entries SET bytes_transferred=?, updated_at=? WHERE id=?`,
+		offset, updatedAt, transferID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) TransferOffset(ctx context.Context, transferID string) (int64, error) {
+	var offset int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT bytes_transferred FROM queue_entries WHERE id=?`, transferID).Scan(&offset)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("transfer %q not found", transferID)
+	}
+	return offset, err
 }
 
 func scanTransfer(row interface {

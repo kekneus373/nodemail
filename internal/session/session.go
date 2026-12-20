@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 
 	"nodemail/internal/config"
 	"nodemail/internal/identity"
@@ -120,8 +121,20 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 		filepath.Join(stagingDir, offer.TransferID+".part"), offer.Size, offer.Checksum, 50)
 	if err != nil {
 		if err == storage.ErrDuplicate {
+			existing, inspectErr := s.store.Inspect(context.Background(), offer.TransferID)
+			if inspectErr == nil && existing.Status == "completed" {
+				_ = protocol.Write(conn, protocol.Message{
+					Type: "ACK", TransferID: offer.TransferID, Status: "duplicate",
+				})
+				return
+			}
+			offset, statErr := os.Stat(filepath.Join(stagingDir, offer.TransferID+".part"))
+			resumeOffset := int64(0)
+			if statErr == nil {
+				resumeOffset = offset.Size()
+			}
 			_ = protocol.Write(conn, protocol.Message{
-				Type: "ACK", TransferID: offer.TransferID, Status: "duplicate",
+				Type: "ACK", TransferID: offer.TransferID, Status: "ready", Offset: resumeOffset,
 			})
 			return
 		}
@@ -157,6 +170,28 @@ func (s *Server) handleOffer(conn net.Conn, peerNodeID string, offer protocol.Me
 func (s *Server) handleData(conn net.Conn, peerNodeID string, data protocol.Message) {
 	stagingDir := filepath.Join(s.cfg.Storage.Spool, "incoming")
 	stagedPath := filepath.Join(stagingDir, data.TransferID+".part")
+	current, statErr := os.Stat(stagedPath)
+	currentSize := int64(0)
+	if statErr == nil {
+		currentSize = current.Size()
+	}
+	existing, inspectErr := s.store.Inspect(context.Background(), data.TransferID)
+	if inspectErr == nil && existing.Status == "completed" {
+		_ = protocol.Write(conn, protocol.Message{
+			Type: "ACK", TransferID: data.TransferID, Status: "completed",
+		})
+		return
+	}
+	if data.Offset < currentSize {
+		_ = protocol.Write(conn, protocol.Message{
+			Type: "ACK", TransferID: data.TransferID, Status: "received", Offset: currentSize,
+		})
+		return
+	}
+	if data.Offset > currentSize {
+		s.writeError(conn, "received chunk gap")
+		return
+	}
 	file, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		s.writeError(conn, err.Error())
@@ -175,6 +210,8 @@ func (s *Server) handleData(conn net.Conn, peerNodeID string, data protocol.Mess
 		s.writeError(conn, err.Error())
 		return
 	}
+	newOffset := data.Offset + int64(len(data.Data))
+	_ = s.store.SetTransferOffset(context.Background(), data.TransferID, newOffset)
 	_ = peerNodeID
 
 	transfer, err := s.store.Inspect(context.Background(), data.TransferID)
@@ -277,7 +314,7 @@ func (c *Client) SendTo(ctx context.Context, peer config.PeerConfig) error {
 		return err
 	}
 
-	transfers, err := c.store.ListQueue(context.Background(), "outgoing", "pending")
+	transfers, err := c.store.ListQueue(context.Background(), "outgoing", "all")
 	if err != nil {
 		return err
 	}
@@ -285,8 +322,30 @@ func (c *Client) SendTo(ctx context.Context, peer config.PeerConfig) error {
 		if transfer.PeerNodeID != peer.NodeID {
 			continue
 		}
+		if transfer.Status == "completed" || transfer.Status == "failed" || transfer.Status == "cancelled" {
+			continue
+		}
+		if transfer.NextAttemptAt != "" {
+			next, parseErr := time.Parse(time.RFC3339Nano, transfer.NextAttemptAt)
+			if parseErr == nil && time.Now().UTC().Before(next) {
+				continue
+			}
+		}
+		maxRetries := c.cfg.Reliability.MaxRetries
+		if maxRetries <= 0 {
+			maxRetries = 10
+		}
+		if transfer.RetryCount >= maxRetries {
+			_ = c.store.UpdateTransferStatus(context.Background(), transfer.ID, "failed", "maximum retry count reached")
+			continue
+		}
 		if err := c.sendTransfer(conn, transfer); err != nil {
-			_ = c.store.ScheduleRetry(context.Background(), transfer.ID, err.Error(), "")
+			delay := c.cfg.Reliability.RetryDelaySeconds
+			if delay <= 0 {
+				delay = 30
+			}
+			nextAttempt := time.Now().UTC().Add(time.Duration(delay) * time.Second).Format(time.RFC3339Nano)
+			_ = c.store.ScheduleRetry(context.Background(), transfer.ID, err.Error(), nextAttempt)
 			continue
 		}
 	}
@@ -321,7 +380,19 @@ func (c *Client) sendTransfer(conn net.Conn, transfer storage.Transfer) error {
 	}
 	defer file.Close()
 	buffer := make([]byte, chunkSize)
-	offset := int64(0)
+	offset := ack.Offset
+	if offset < 0 || offset > transfer.Size {
+		return fmt.Errorf("invalid resume offset %d", offset)
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	if err := c.store.SetTransferOffset(context.Background(), transfer.ID, offset); err != nil {
+		return err
+	}
+	if err := c.store.UpdateTransferStatus(context.Background(), transfer.ID, "in_progress", ""); err != nil {
+		return err
+	}
 	for {
 		n, readErr := file.Read(buffer)
 		if n > 0 {
@@ -340,6 +411,15 @@ func (c *Client) sendTransfer(conn net.Conn, transfer storage.Transfer) error {
 			}
 			if ack.Status == "completed" {
 				return c.store.UpdateTransferStatus(context.Background(), transfer.ID, "completed", "")
+			}
+			if ack.Status == "received" {
+				if ack.Offset < offset {
+					return fmt.Errorf("acknowledgment moved transfer backward")
+				}
+				offset = ack.Offset
+				if err := c.store.SetTransferOffset(context.Background(), transfer.ID, offset); err != nil {
+					return err
+				}
 			}
 		}
 		if readErr == io.EOF {

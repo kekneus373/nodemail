@@ -9,11 +9,18 @@ import (
 )
 
 type Config struct {
-	Identity IdentityConfig `yaml:"identity"`
-	Storage  StorageConfig  `yaml:"storage"`
-	Logging  LoggingConfig  `yaml:"logging"`
-	Peers    []PeerConfig   `yaml:"peers"`
-	Listen   string         `yaml:"listen"`
+	Identity    IdentityConfig    `yaml:"identity"`
+	Storage     StorageConfig     `yaml:"storage"`
+	Logging     LoggingConfig     `yaml:"logging"`
+	Peers       []PeerConfig      `yaml:"peers"`
+	Listen      string            `yaml:"listen"`
+	Reliability ReliabilityConfig `yaml:"reliability"`
+}
+
+type ReliabilityConfig struct {
+	MaxRetries        int `yaml:"max_retries"`
+	RetryDelaySeconds int `yaml:"retry_delay_seconds"`
+	ChunkSize         int `yaml:"chunk_size"`
 }
 
 type IdentityConfig struct {
@@ -54,6 +61,11 @@ func Default(baseDir string) Config {
 			File:  filepath.Join(baseDir, "logs", "nodemail.log"),
 		},
 		Listen: "127.0.0.1:2777",
+		Reliability: ReliabilityConfig{
+			MaxRetries:        10,
+			RetryDelaySeconds: 30,
+			ChunkSize:         1024 * 1024,
+		},
 	}
 }
 

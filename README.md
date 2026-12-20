@@ -8,6 +8,10 @@ SHA-256 metadata, retry state, transfer history, and duplicate-safe registration
 Milestone 3 adds a framed TCP protocol, mutually authenticated TLS 1.3 sessions,
 peer authorization, queue synchronization, chunked payload transfer, checksum
 verification, and atomic receipt archival.
+Milestone 4 persists transfer byte offsets, resumes at the receiver's acknowledged
+position, retries interrupted transfers with configurable delays, and records
+retry state across process restarts. Repeated chunks are acknowledged without
+duplicating receiver data.
 
 ## Build
 
@@ -45,6 +49,15 @@ nix-shell -p go --run 'go run ./cmd/nodemail poll --to nm1-peer'
 
 The peer public key is stored in the initialized configuration under
 `identity.public_key`.
+
+Reliability defaults can be configured in `config.yaml`:
+
+```yaml
+reliability:
+  max_retries: 10
+  retry_delay_seconds: 30
+  chunk_size: 1048576
+```
 
 The default configuration is `~/.nodemail/config.yaml`. Use `--config` or
 `NODEMAIL_CONFIG` to select another node state directory.
