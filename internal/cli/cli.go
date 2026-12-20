@@ -2,15 +2,20 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"nodemail/internal/config"
 	"nodemail/internal/identity"
 	"nodemail/internal/logging"
+	"nodemail/internal/session"
 	"nodemail/internal/storage"
 )
 
@@ -54,6 +59,8 @@ func rootCommand() (*cobra.Command, error) {
 	root.AddCommand(sendCommand())
 	root.AddCommand(queueCommand())
 	root.AddCommand(transferCommand())
+	root.AddCommand(startCommand())
+	root.AddCommand(pollCommand())
 	return root, nil
 }
 
@@ -74,6 +81,7 @@ func initCommand() *cobra.Command {
 				return err
 			}
 			cfg.Identity.NodeID = id.NodeID
+			cfg.Identity.PublicKey = id.PublicKeyBase64()
 			if err := storage.EnsureDirectories(
 				filepath.Join(baseDir, "identity"),
 				cfg.Storage.Spool,
@@ -102,6 +110,7 @@ func initCommand() *cobra.Command {
 			defer logger.Close()
 			logger.Info("node initialized", "node_id", id.NodeID)
 			fmt.Printf("Initialized node %s\n", id.NodeID)
+			fmt.Printf("Public key: %s\n", id.PublicKeyBase64())
 			fmt.Printf("Config: %s\n", configPath)
 			return nil
 		},
@@ -132,6 +141,7 @@ func statusCommand() *cobra.Command {
 				return err
 			}
 			fmt.Printf("Node ID: %s\n", id.NodeID)
+			fmt.Printf("Public key: %s\n", id.PublicKeyBase64())
 			fmt.Printf("Status: ready\n")
 			fmt.Printf("Config: %s\n", configPath)
 			fmt.Printf("Database: %s\n", cfg.Storage.Database)
@@ -147,6 +157,38 @@ func nodeCommand() *cobra.Command {
 		Use:   "node",
 		Short: "Manage node identity",
 	}
+	var peerAddress string
+	var peerPublicKey string
+	addCommand := &cobra.Command{
+		Use:   "add <node-id>",
+		Short: "Authorize a peer node",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			if peerAddress == "" || peerPublicKey == "" {
+				return fmt.Errorf("--address and --public-key are required")
+			}
+			for _, peer := range cfg.Peers {
+				if peer.NodeID == args[0] {
+					return fmt.Errorf("peer %s is already registered", args[0])
+				}
+			}
+			cfg.Peers = append(cfg.Peers, config.PeerConfig{
+				NodeID: args[0], Address: peerAddress, PublicKey: peerPublicKey,
+			})
+			if err := config.Save(configPath, cfg); err != nil {
+				return err
+			}
+			fmt.Printf("Added peer %s\n", args[0])
+			return nil
+		},
+	}
+	addCommand.Flags().StringVar(&peerAddress, "address", "", "peer TCP address")
+	addCommand.Flags().StringVar(&peerPublicKey, "public-key", "", "peer Ed25519 public key")
+	command.AddCommand(addCommand)
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List local node identity",
@@ -318,6 +360,112 @@ func transferCommand() *cobra.Command {
 			return nil
 		},
 	})
+	return command
+}
+
+func startCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start",
+		Short: "Start the TCP transfer listener",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			id, err := identity.Load(cfg.Identity.PrivateKey)
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			server := session.NewServer(cfg, id, store)
+			tlsConfig, err := server.TLSConfig()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			listener, err := sessionListen(ctx, cfg.Listen, tlsConfig)
+			if err != nil {
+				return err
+			}
+			defer listener.Close()
+			fmt.Printf("Listening on %s\n", cfg.Listen)
+
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					go server.Handle(conn)
+				}
+			}()
+			signals := make(chan os.Signal, 1)
+			signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+			<-signals
+			return nil
+		},
+	}
+}
+
+func sessionListen(ctx context.Context, address string, tlsConfig *tls.Config) (net.Listener, error) {
+	base, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	listener := tls.NewListener(base, tlsConfig)
+	go func() {
+		<-ctx.Done()
+		listener.Close()
+	}()
+	return listener, nil
+}
+
+func pollCommand() *cobra.Command {
+	var peerNodeID string
+	command := &cobra.Command{
+		Use:   "poll",
+		Short: "Connect to a peer and transfer pending outgoing files",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if peerNodeID == "" {
+				return fmt.Errorf("--to is required")
+			}
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			var peer *config.PeerConfig
+			for i := range cfg.Peers {
+				if cfg.Peers[i].NodeID == peerNodeID {
+					peer = &cfg.Peers[i]
+					break
+				}
+			}
+			if peer == nil {
+				return fmt.Errorf("peer %s is not registered", peerNodeID)
+			}
+			id, err := identity.Load(cfg.Identity.PrivateKey)
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			client := session.NewClient(cfg, id, store)
+			if err := client.SendTo(context.Background(), *peer); err != nil {
+				return err
+			}
+			fmt.Printf("Polled peer %s\n", peerNodeID)
+			return nil
+		},
+	}
+	command.Flags().StringVar(&peerNodeID, "to", "", "peer node ID")
 	return command
 }
 

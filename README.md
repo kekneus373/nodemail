@@ -5,6 +5,9 @@ Milestone 1 provides node initialization, persistent configuration, SQLite metad
 filesystem spool directories, structured logging, and an Ed25519 node identity.
 Milestone 2 adds a persistent outgoing/incoming queue, transfer lifecycle state,
 SHA-256 metadata, retry state, transfer history, and duplicate-safe registration.
+Milestone 3 adds a framed TCP protocol, mutually authenticated TLS 1.3 sessions,
+peer authorization, queue synchronization, chunked payload transfer, checksum
+verification, and atomic receipt archival.
 
 ## Build
 
@@ -31,6 +34,17 @@ nix-shell -p go --run 'go run ./cmd/nodemail queue --direction outgoing'
 nix-shell -p go --run 'go run ./cmd/nodemail transfer list'
 nix-shell -p go --run 'go run ./cmd/nodemail transfer inspect <transfer-id>'
 ```
+
+Register and connect independently running nodes:
+
+```sh
+nix-shell -p go --run 'go run ./cmd/nodemail start'
+nix-shell -p go --run 'go run ./cmd/nodemail node add nm1-peer --address 127.0.0.1:2777 --public-key <base64-ed25519-key>'
+nix-shell -p go --run 'go run ./cmd/nodemail poll --to nm1-peer'
+```
+
+The peer public key is stored in the initialized configuration under
+`identity.public_key`.
 
 The default configuration is `~/.nodemail/config.yaml`. Use `--config` or
 `NODEMAIL_CONFIG` to select another node state directory.

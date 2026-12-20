@@ -12,11 +12,20 @@ type Config struct {
 	Identity IdentityConfig `yaml:"identity"`
 	Storage  StorageConfig  `yaml:"storage"`
 	Logging  LoggingConfig  `yaml:"logging"`
+	Peers    []PeerConfig   `yaml:"peers"`
+	Listen   string         `yaml:"listen"`
 }
 
 type IdentityConfig struct {
 	NodeID     string `yaml:"node_id"`
 	PrivateKey string `yaml:"private_key"`
+	PublicKey  string `yaml:"public_key"`
+}
+
+type PeerConfig struct {
+	NodeID    string `yaml:"node_id"`
+	Address   string `yaml:"address"`
+	PublicKey string `yaml:"public_key"`
 }
 
 type StorageConfig struct {
@@ -44,6 +53,7 @@ func Default(baseDir string) Config {
 			Level: "info",
 			File:  filepath.Join(baseDir, "logs", "nodemail.log"),
 		},
+		Listen: "127.0.0.1:2777",
 	}
 }
 
