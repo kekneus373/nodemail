@@ -59,5 +59,23 @@ reliability:
   chunk_size: 1048576
 ```
 
+Milestone 5 runs the listener and peer scheduler unattended:
+
+```sh
+nix-shell -p go --run 'go run ./cmd/nodemail start'
+```
+
+Configure automatic polling in `config.yaml`:
+
+```yaml
+scheduler:
+  poll_interval_seconds: 60
+  poll_immediately: true
+  max_concurrent_peers: 4
+```
+
+The daemon polls every registered peer concurrently up to the configured limit,
+recovers interrupted transfers at startup, and shuts down on SIGINT or SIGTERM.
+
 The default configuration is `~/.nodemail/config.yaml`. Use `--config` or
 `NODEMAIL_CONFIG` to select another node state directory.

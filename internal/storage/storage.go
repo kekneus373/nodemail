@@ -376,6 +376,29 @@ func (s *Store) TransferOffset(ctx context.Context, transferID string) (int64, e
 	return offset, err
 }
 
+func (s *Store) RecoverInterruptedTransfers(ctx context.Context) (int, error) {
+	updatedAt := nowUTC()
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE queue_entries SET status='pending', last_error='recovered after restart',
+		    next_attempt_at=NULL, updated_at=? WHERE status='in_progress'`,
+		updatedAt)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if affected > 0 {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE transfer_history SET status='pending', updated_at=? WHERE status='in_progress'`,
+			updatedAt); err != nil {
+			return 0, err
+		}
+	}
+	return int(affected), nil
+}
+
 func scanTransfer(row interface {
 	Scan(dest ...any) error
 }) (*Transfer, error) {

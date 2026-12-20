@@ -164,3 +164,34 @@ func TestTransferOffsetPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("offset = %d, want 2048", offset)
 	}
 }
+
+func TestRecoverInterruptedTransfers(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	transfer, err := store.RegisterOutgoing(ctx, "nm1-peer", "large.bin", "/spool/large", 4096, "recovery123", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateTransferStatus(ctx, transfer.ID, "in_progress", ""); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := store.RecoverInterruptedTransfers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered = %d, want 1", recovered)
+	}
+	reloaded, err := store.Inspect(ctx, transfer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != "pending" {
+		t.Fatalf("status = %q, want pending", reloaded.Status)
+	}
+}

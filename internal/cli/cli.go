@@ -10,11 +10,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"nodemail/internal/config"
 	"nodemail/internal/identity"
 	"nodemail/internal/logging"
+	"nodemail/internal/scheduler"
 	"nodemail/internal/session"
 	"nodemail/internal/storage"
 )
@@ -381,6 +383,13 @@ func startCommand() *cobra.Command {
 				return err
 			}
 			defer store.Close()
+			recovered, err := store.RecoverInterruptedTransfers(context.Background())
+			if err != nil {
+				return err
+			}
+			if recovered > 0 {
+				fmt.Printf("Recovered %d interrupted transfer(s)\n", recovered)
+			}
 			server := session.NewServer(cfg, id, store)
 			tlsConfig, err := server.TLSConfig()
 			if err != nil {
@@ -404,6 +413,13 @@ func startCommand() *cobra.Command {
 					go server.Handle(conn)
 				}
 			}()
+			client := session.NewClient(cfg, id, store)
+			autoScheduler := scheduler.New(cfg.Scheduler, cfg.Peers, func(ctx context.Context, peer config.PeerConfig) error {
+				pollCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				return client.SendTo(pollCtx, peer)
+			})
+			go autoScheduler.Run(ctx)
 			signals := make(chan os.Signal, 1)
 			signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 			<-signals

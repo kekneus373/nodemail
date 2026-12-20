@@ -15,6 +15,13 @@ type Config struct {
 	Peers       []PeerConfig      `yaml:"peers"`
 	Listen      string            `yaml:"listen"`
 	Reliability ReliabilityConfig `yaml:"reliability"`
+	Scheduler   SchedulerConfig   `yaml:"scheduler"`
+}
+
+type SchedulerConfig struct {
+	PollIntervalSeconds int  `yaml:"poll_interval_seconds"`
+	PollImmediately     bool `yaml:"poll_immediately"`
+	MaxConcurrentPeers  int  `yaml:"max_concurrent_peers"`
 }
 
 type ReliabilityConfig struct {
@@ -65,6 +72,11 @@ func Default(baseDir string) Config {
 			MaxRetries:        10,
 			RetryDelaySeconds: 30,
 			ChunkSize:         1024 * 1024,
+		},
+		Scheduler: SchedulerConfig{
+			PollIntervalSeconds: 60,
+			PollImmediately:     true,
+			MaxConcurrentPeers:  4,
 		},
 	}
 }
