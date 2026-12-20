@@ -51,6 +51,9 @@ func rootCommand() (*cobra.Command, error) {
 	root.AddCommand(initCommand())
 	root.AddCommand(statusCommand())
 	root.AddCommand(nodeCommand())
+	root.AddCommand(sendCommand())
+	root.AddCommand(queueCommand())
+	root.AddCommand(transferCommand())
 	return root, nil
 }
 
@@ -157,6 +160,161 @@ func nodeCommand() *cobra.Command {
 				return err
 			}
 			fmt.Printf("%s\n", id.NodeID)
+			return nil
+		},
+	})
+	return command
+}
+
+func sendCommand() *cobra.Command {
+	var peerNodeID string
+	var priority int
+	command := &cobra.Command{
+		Use:   "send <file>",
+		Short: "Register a file in the outgoing queue",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			if peerNodeID == "" {
+				return fmt.Errorf("--to is required")
+			}
+			if err := storage.EnsureDirectories(cfg.Storage.Spool); err != nil {
+				return err
+			}
+			stagedPath, checksum, size, err := storage.StageFile(args[0], cfg.Storage.Spool)
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			transfer, err := store.RegisterOutgoing(
+				context.Background(),
+				peerNodeID,
+				filepath.Base(args[0]),
+				stagedPath,
+				size,
+				checksum,
+				priority,
+			)
+			if errors.Is(err, storage.ErrDuplicate) {
+				return fmt.Errorf("duplicate: this file is already queued or delivered to peer %s", peerNodeID)
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Queued %s\n", transfer.ID)
+			fmt.Printf("Peer: %s\n", transfer.PeerNodeID)
+			fmt.Printf("File: %s (%d bytes)\n", transfer.FileName, transfer.Size)
+			fmt.Printf("Checksum: sha256:%s\n", transfer.Checksum)
+			return nil
+		},
+	}
+	command.Flags().StringVar(&peerNodeID, "to", "", "destination node ID")
+	command.Flags().IntVar(&priority, "priority", 50, "queue priority from 0 to 100")
+	return command
+}
+
+func queueCommand() *cobra.Command {
+	var direction string
+	var status string
+	command := &cobra.Command{
+		Use:   "queue",
+		Short: "List persistent outgoing and incoming queue entries",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			transfers, err := store.ListQueue(context.Background(), direction, status)
+			if err != nil {
+				return err
+			}
+			for _, transfer := range transfers {
+				fmt.Printf("%s  %-9s  %-11s  %s  %s  %d bytes\n",
+					transfer.ID, transfer.Direction, transfer.Status,
+					transfer.PeerNodeID, transfer.FileName, transfer.Size)
+			}
+			return nil
+		},
+	}
+	command.Flags().StringVar(&direction, "direction", "all", "filter: all, outgoing, or incoming")
+	command.Flags().StringVar(&status, "status", "all", "filter queue status")
+	return command
+}
+
+func transferCommand() *cobra.Command {
+	command := &cobra.Command{
+		Use:   "transfer",
+		Short: "Inspect transfer history",
+	}
+	command.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List transfers",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			transfers, err := store.ListQueue(context.Background(), "all", "all")
+			if err != nil {
+				return err
+			}
+			for _, transfer := range transfers {
+				fmt.Printf("%s  %-9s  %-11s  %s\n",
+					transfer.ID, transfer.Direction, transfer.Status, transfer.FileName)
+			}
+			return nil
+		},
+	})
+	command.AddCommand(&cobra.Command{
+		Use:   "inspect <transfer-id>",
+		Short: "Inspect one transfer",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			transfer, err := store.Inspect(context.Background(), args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Printf("ID: %s\n", transfer.ID)
+			fmt.Printf("Direction: %s\n", transfer.Direction)
+			fmt.Printf("Peer: %s\n", transfer.PeerNodeID)
+			fmt.Printf("File: %s\n", transfer.FileName)
+			fmt.Printf("Size: %d\n", transfer.Size)
+			fmt.Printf("Checksum: sha256:%s\n", transfer.Checksum)
+			fmt.Printf("Status: %s\n", transfer.Status)
+			fmt.Printf("Priority: %d\n", transfer.Priority)
+			fmt.Printf("Retry count: %d\n", transfer.RetryCount)
+			fmt.Printf("Staged path: %s\n", transfer.StagedPath)
+			fmt.Printf("Created: %s\n", transfer.CreatedAt)
+			fmt.Printf("Updated: %s\n", transfer.UpdatedAt)
+			if transfer.LastError != "" {
+				fmt.Printf("Last error: %s\n", transfer.LastError)
+			}
 			return nil
 		},
 	})

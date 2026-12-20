@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,5 +51,84 @@ func TestStageFileChecksum(t *testing.T) {
 	}
 	if _, err := os.Stat(destination); err != nil {
 		t.Fatalf("staged file missing: %v", err)
+	}
+}
+
+func TestOutgoingQueueDuplicateAndLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "data", "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	transfer, err := store.RegisterOutgoing(context.Background(), "nm1-peer", "payload.bin", "/spool/payload", 8, "abc123", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transfer.Status != "pending" {
+		t.Fatalf("status = %q, want pending", transfer.Status)
+	}
+	if _, err := store.RegisterOutgoing(context.Background(), "nm1-peer", "payload.bin", "/spool/payload", 8, "abc123", 50); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("got duplicate error %v", err)
+	}
+	if err := store.UpdateTransferStatus(context.Background(), transfer.ID, "in_progress", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateTransferStatus(context.Background(), transfer.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err = Open(filepath.Join(dir, "data", "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reloaded, err := store.Inspect(context.Background(), transfer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != "completed" {
+		t.Fatalf("status after reopen = %q, want completed", reloaded.Status)
+	}
+	queue, err := store.ListQueue(context.Background(), "outgoing", "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queue) != 1 {
+		t.Fatalf("queue length = %d, want 1", len(queue))
+	}
+}
+
+func TestIncomingQueueAndRetry(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	transfer, err := store.RegisterIncoming(ctx, "tr-incoming-1", "nm1-peer", "incoming.bin", "/spool/incoming", 42, "def456", 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transfer.Direction != "incoming" {
+		t.Fatalf("direction = %q, want incoming", transfer.Direction)
+	}
+	if err := store.ScheduleRetry(ctx, transfer.ID, "temporary read failure", "2030-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.Inspect(ctx, transfer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.RetryCount != 1 || reloaded.Status != "pending" {
+		t.Fatalf("unexpected retry state: status=%q retries=%d", reloaded.Status, reloaded.RetryCount)
+	}
+	if reloaded.NextAttemptAt != "2030-01-01T00:00:00Z" {
+		t.Fatalf("next attempt = %q", reloaded.NextAttemptAt)
 	}
 }
