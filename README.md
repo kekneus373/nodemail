@@ -202,8 +202,8 @@ configured state directory.
 
 For complete recovery, back up the identity, database, spool, archive, logs, and
 configuration together. Stop the daemon before a filesystem-level backup.
-See [Deployment](/home/wynz/CodeProjectsHP/nodemail/docs/DEPLOYMENT.md)
-and [Backup and recovery](/home/wynz/CodeProjectsHP/nodemail/docs/BACKUP_RECOVERY.md).
+See [Deployment](docs/DEPLOYMENT.md)
+and [Backup and recovery](docs/BACKUP_RECOVERY.md).
 
 ## Terminal dashboard
 
