@@ -391,8 +391,14 @@ func startCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			logger, err := logging.Open(cfg.Logging.Level, cfg.Logging.File)
+			if err != nil {
+				return err
+			}
+			defer logger.Close()
 			if recovered > 0 {
 				fmt.Printf("Recovered %d interrupted transfer(s)\n", recovered)
+				logger.Info("interrupted transfers recovered", "count", recovered)
 			}
 			server := session.NewServer(cfg, id, store)
 			tlsConfig, err := server.TLSConfig()
@@ -407,6 +413,7 @@ func startCommand() *cobra.Command {
 			}
 			defer listener.Close()
 			fmt.Printf("Listening on %s\n", cfg.Listen)
+			logger.Info("node started", "node_id", id.NodeID, "listen", cfg.Listen)
 
 			go func() {
 				for {
@@ -422,6 +429,9 @@ func startCommand() *cobra.Command {
 				pollCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
 				return client.SendTo(pollCtx, peer)
+			})
+			autoScheduler.SetErrorHandler(func(peer config.PeerConfig, err error) {
+				logger.Error("peer poll failed", "peer", peer.NodeID, "address", peer.Address, "error", err)
 			})
 			go autoScheduler.Run(ctx)
 			signals := make(chan os.Signal, 1)
@@ -507,6 +517,11 @@ func liveCommand() *cobra.Command {
 				return err
 			}
 			defer store.Close()
+			logger, err := logging.Open(cfg.Logging.Level, cfg.Logging.File)
+			if err != nil {
+				return err
+			}
+			defer logger.Close()
 			model := tui.New(cfg, store, id.NodeID)
 			client := session.NewClient(cfg, id, store)
 			model.SetPollFunc(func() error {
@@ -517,6 +532,9 @@ func liveCommand() *cobra.Command {
 					cancel()
 					if err != nil && firstErr == nil {
 						firstErr = err
+					}
+					if err != nil {
+						logger.Error("peer poll failed", "peer", cfg.Peers[i].NodeID, "address", cfg.Peers[i].Address, "error", err)
 					}
 				}
 				return firstErr

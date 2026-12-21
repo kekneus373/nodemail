@@ -34,7 +34,8 @@ func TestKeyBindingsAndSpoolRefresh(t *testing.T) {
 	if len(model.spool) != 1 {
 		t.Fatalf("spool files = %d, want 1", len(model.spool))
 	}
-	if !strings.Contains(model.View(), "Spool: 1 file") {
+	if !strings.Contains(model.View(), "Spool: 1 file") ||
+		!strings.Contains(model.View(), "Unregistered: 1") {
 		t.Fatalf("view does not show spool file count:\n%s", model.View())
 	}
 

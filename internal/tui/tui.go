@@ -14,20 +14,24 @@ import (
 )
 
 type refreshMsg struct{}
+type pollResultMsg struct {
+	err error
+}
 
 type Model struct {
-	cfg      config.Config
-	store    *storage.Store
-	nodeID   string
-	queue    []storage.Transfer
-	stats    storage.QueueStats
-	spool    []storage.SpoolFile
-	cursor   int
-	err      error
-	started  time.Time
-	pollTime time.Duration
-	showHelp bool
-	poll     func() error
+	cfg               config.Config
+	store             *storage.Store
+	nodeID            string
+	queue             []storage.Transfer
+	stats             storage.QueueStats
+	spool             []storage.SpoolFile
+	unregisteredSpool int
+	cursor            int
+	err               error
+	started           time.Time
+	pollTime          time.Duration
+	showHelp          bool
+	poll              func() error
 }
 
 func New(cfg config.Config, store *storage.Store, nodeID string) Model {
@@ -85,11 +89,12 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if m.poll != nil {
 				poll := m.poll
 				return m, func() tea.Msg {
-					_ = poll()
-					return refreshMsg{}
+					return pollResultMsg{err: poll()}
 				}
 			}
 		}
+	case pollResultMsg:
+		m.err = msg.err
 	case refreshMsg:
 		queue, err := m.store.ListQueue(context.Background(), "all", "all")
 		if err != nil {
@@ -103,6 +108,16 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = err
 		} else {
 			m.spool = spool
+			registeredPaths := make(map[string]struct{}, len(m.queue))
+			for _, transfer := range m.queue {
+				registeredPaths[transfer.StagedPath] = struct{}{}
+			}
+			m.unregisteredSpool = 0
+			for _, file := range m.spool {
+				if _, registered := registeredPaths[file.Path]; !registered {
+					m.unregisteredSpool++
+				}
+			}
 		}
 		stats, err := m.store.QueueStats(context.Background())
 		if err != nil {
@@ -136,7 +151,7 @@ func (m Model) View() string {
 		m.stats.PendingOutgoing,
 		m.stats.PendingIncoming,
 		m.stats.InProgress)
-	fmt.Fprintf(&b, "Spool: %d file(s)\n", len(m.spool))
+	fmt.Fprintf(&b, "Spool: %d file(s)  Unregistered: %d\n", len(m.spool), m.unregisteredSpool)
 
 	elapsedCycle := time.Since(m.started) % m.pollTime
 	nextPoll := m.pollTime - elapsedCycle
