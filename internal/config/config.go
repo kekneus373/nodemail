@@ -53,6 +53,8 @@ type LoggingConfig struct {
 	File  string `yaml:"file"`
 }
 
+const DefaultListenAddress = "127.0.0.1:2777"
+
 func Default(baseDir string) Config {
 	return Config{
 		Identity: IdentityConfig{
@@ -67,7 +69,7 @@ func Default(baseDir string) Config {
 			Level: "info",
 			File:  filepath.Join(baseDir, "logs", "nodemail.log"),
 		},
-		Listen: "127.0.0.1:2777",
+		Listen: DefaultListenAddress,
 		Reliability: ReliabilityConfig{
 			MaxRetries:        10,
 			RetryDelaySeconds: 30,
@@ -89,6 +91,9 @@ func Load(path string) (Config, error) {
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = DefaultListenAddress
 	}
 	return cfg, nil
 }

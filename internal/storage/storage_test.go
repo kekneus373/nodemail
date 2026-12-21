@@ -10,6 +10,33 @@ import (
 	"testing"
 )
 
+func TestListSpoolFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "b.bin"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("aa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".stage-partial"), []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ListSpoolFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("spool file count = %d, want 2", len(files))
+	}
+	if files[0].Name != "a.txt" || files[1].Name != "b.bin" {
+		t.Fatalf("spool files = %#v", files)
+	}
+}
+
 func TestOpenAndMetadata(t *testing.T) {
 	dir := t.TempDir()
 	store, err := Open(filepath.Join(dir, "data", "nodemail.db"))

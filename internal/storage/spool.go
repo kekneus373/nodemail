@@ -7,7 +7,47 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 )
+
+type SpoolFile struct {
+	Name    string
+	Path    string
+	Size    int64
+	ModTime int64
+}
+
+func ListSpoolFiles(directory string) ([]SpoolFile, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, fmt.Errorf("read spool %q: %w", directory, err)
+	}
+
+	files := make([]SpoolFile, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".stage-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, fmt.Errorf("inspect spool file %q: %w", entry.Name(), err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, SpoolFile{
+			Name:    entry.Name(),
+			Path:    filepath.Join(directory, entry.Name()),
+			Size:    info.Size(),
+			ModTime: info.ModTime().Unix(),
+		})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].Name < files[j].Name
+	})
+	return files, nil
+}
 
 func EnsureDirectories(paths ...string) error {
 	for _, path := range paths {

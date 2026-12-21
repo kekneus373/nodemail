@@ -28,3 +28,23 @@ func TestSaveAndLoad(t *testing.T) {
 		t.Fatalf("config permissions = %o, want 600", info.Mode().Perm())
 	}
 }
+
+func TestListenAddressIsConfigurable(t *testing.T) {
+	if Default("/tmp/nodemail").Listen != DefaultListenAddress {
+		t.Fatalf("default listen = %q, want %q", Default("/tmp/nodemail").Listen, DefaultListenAddress)
+	}
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := Default(filepath.Dir(path))
+	cfg.Listen = "127.0.0.1:3999"
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Listen != "127.0.0.1:3999" {
+		t.Fatalf("configured listen = %q, want 127.0.0.1:3999", loaded.Listen)
+	}
+}

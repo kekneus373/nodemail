@@ -508,6 +508,19 @@ func liveCommand() *cobra.Command {
 			}
 			defer store.Close()
 			model := tui.New(cfg, store, id.NodeID)
+			client := session.NewClient(cfg, id, store)
+			model.SetPollFunc(func() error {
+				var firstErr error
+				for i := range cfg.Peers {
+					pollCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					err := client.SendTo(pollCtx, cfg.Peers[i])
+					cancel()
+					if err != nil && firstErr == nil {
+						firstErr = err
+					}
+				}
+				return firstErr
+			})
 			program := tea.NewProgram(model, tea.WithAltScreen())
 			_, err = program.Run()
 			return err
