@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"net"
@@ -74,7 +75,7 @@ func TestTwoNodesExchangeFile(t *testing.T) {
 		server.Handle(conn)
 	}()
 
-	payload := []byte("milestone three integration payload")
+	payload := bytes.Repeat([]byte("m"), 3*1024*1024)
 	source := filepath.Join(rootA, "payload.bin")
 	if err := os.WriteFile(source, payload, 0o600); err != nil {
 		t.Fatal(err)

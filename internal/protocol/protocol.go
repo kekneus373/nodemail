@@ -40,11 +40,25 @@ func Write(w io.Writer, message Message) error {
 	}
 	header := make([]byte, 4)
 	binary.BigEndian.PutUint32(header, uint32(len(payload)))
-	if _, err := w.Write(header); err != nil {
+	if err := writeFull(w, header); err != nil {
 		return err
 	}
-	if _, err := w.Write(payload); err != nil {
+	if err := writeFull(w, payload); err != nil {
 		return err
+	}
+	return nil
+}
+
+func writeFull(w io.Writer, payload []byte) error {
+	for len(payload) > 0 {
+		n, err := w.Write(payload)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		payload = payload[n:]
 	}
 	return nil
 }

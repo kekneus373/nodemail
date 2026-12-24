@@ -176,6 +176,12 @@ func (m Model) View() string {
 			prefix, transfer.ID, transfer.Direction, transfer.Status,
 			transfer.PeerNodeID, name)
 	}
+	if m.cursor >= 0 && m.cursor < len(m.queue) {
+		selected := m.queue[m.cursor]
+		if selected.LastError != "" {
+			fmt.Fprintf(&b, "\nSelected error: %s\n", selected.LastError)
+		}
+	}
 	if m.err != nil {
 		fmt.Fprintf(&b, "\nError: %v\n", m.err)
 	}

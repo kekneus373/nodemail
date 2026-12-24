@@ -244,21 +244,34 @@ func (s *Server) handleData(conn net.Conn, peerNodeID string, data protocol.Mess
 		s.writeError(conn, err.Error())
 		return
 	}
-	defer file.Close()
 	if _, err := file.Seek(data.Offset, io.SeekStart); err != nil {
+		file.Close()
 		s.writeError(conn, err.Error())
 		return
 	}
-	if _, err := file.Write(data.Data); err != nil {
+	n, err := file.Write(data.Data)
+	if err == nil && n != len(data.Data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		file.Close()
 		s.writeError(conn, err.Error())
 		return
 	}
 	if err := file.Sync(); err != nil {
+		file.Close()
+		s.writeError(conn, err.Error())
+		return
+	}
+	if err := file.Close(); err != nil {
 		s.writeError(conn, err.Error())
 		return
 	}
 	newOffset := data.Offset + int64(len(data.Data))
-	_ = s.store.SetTransferOffset(context.Background(), data.TransferID, newOffset)
+	if err := s.store.SetTransferOffset(context.Background(), data.TransferID, newOffset); err != nil {
+		s.writeError(conn, err.Error())
+		return
+	}
 	if data.Offset+int64(len(data.Data)) >= transfer.Size {
 		if err := s.verifyAndComplete(transfer, stagedPath); err != nil {
 			_ = s.store.UpdateTransferStatus(context.Background(), transfer.ID, "failed", err.Error())
@@ -281,16 +294,21 @@ func (s *Server) verifyAndComplete(transfer *storage.Transfer, stagedPath string
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
+		file.Close()
 		return err
 	}
 	if info.Size() != transfer.Size {
+		file.Close()
 		return fmt.Errorf("size mismatch: got %d, want %d", info.Size(), transfer.Size)
 	}
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
 		return err
 	}
 	checksum := hex.EncodeToString(hasher.Sum(nil))
@@ -408,6 +426,9 @@ func (c *Client) sendTransfer(conn net.Conn, transfer storage.Transfer) error {
 	if err != nil {
 		return err
 	}
+	if ack.Type == "ERROR" {
+		return fmt.Errorf("receiver: %s", ack.Message)
+	}
 	if ack.Type != "ACK" || ack.TransferID != transfer.ID {
 		return fmt.Errorf("invalid offer acknowledgment")
 	}
@@ -449,6 +470,9 @@ func (c *Client) sendTransfer(conn net.Conn, transfer storage.Transfer) error {
 			ack, err := protocol.Read(conn)
 			if err != nil {
 				return err
+			}
+			if ack.Type == "ERROR" {
+				return fmt.Errorf("receiver: %s", ack.Message)
 			}
 			if ack.Type != "ACK" {
 				return fmt.Errorf("invalid data acknowledgment")
