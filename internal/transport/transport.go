@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"nodemail/internal/identity"
 )
 
 func VerifyPeerPublicKey(authorized map[string]ed25519.PublicKey) func([][]byte, [][]*x509.Certificate) error {
@@ -25,6 +27,19 @@ func VerifyPeerPublicKey(authorized map[string]ed25519.PublicKey) func([][]byte,
 			return fmt.Errorf("peer certificate does not contain Ed25519 public key")
 		}
 		nodeID := cert.Subject.CommonName
+		if err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
+			return fmt.Errorf("bad TLS certificate: invalid self-signature: %w", err)
+		}
+		if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+			return fmt.Errorf("bad TLS certificate: certificate is not currently valid")
+		}
+		derivedNodeID, err := identity.NodeIDForPublicKey(publicKey)
+		if err != nil {
+			return fmt.Errorf("bad TLS certificate: %w", err)
+		}
+		if nodeID != derivedNodeID {
+			return fmt.Errorf("bad TLS certificate: node ID %q does not match peer public key", nodeID)
+		}
 		expected, ok := authorized[nodeID]
 		if !ok {
 			return fmt.Errorf("unauthorized node %q", nodeID)

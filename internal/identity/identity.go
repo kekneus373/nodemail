@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,15 @@ func (i *Identity) PublicKeyBase64() string {
 	return base64.RawStdEncoding.EncodeToString(i.PublicKey)
 }
 
+func NodeIDForPublicKey(publicKey ed25519.PublicKey) (string, error) {
+	if len(publicKey) != ed25519.PublicKeySize {
+		return "", fmt.Errorf("invalid Ed25519 public key size")
+	}
+	sum := sha256.Sum256(publicKey)
+	encoded := strings.TrimRight(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]), "=")
+	return "nm1-" + strings.ToLower(encoded[:16]), nil
+}
+
 func (i *Identity) TLSCertificate() (tls.Certificate, error) {
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -36,15 +46,20 @@ func (i *Identity) TLSCertificate() (tls.Certificate, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, i.PublicKey, i.PrivateKey)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
 	return tls.Certificate{
 		Certificate: [][]byte{der},
 		PrivateKey:  i.PrivateKey,
-		Leaf:        template,
+		Leaf:        leaf,
 	}, nil
 }
 
@@ -53,9 +68,10 @@ func Create(path string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(publicKey)
-	encoded := strings.TrimRight(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]), "=")
-	nodeID := "nm1-" + strings.ToLower(encoded[:16])
+	nodeID, err := NodeIDForPublicKey(publicKey)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -76,8 +92,9 @@ func Load(path string) (*Identity, error) {
 	}
 	pk := ed25519.PrivateKey(privateKey)
 	publicKey := pk.Public().(ed25519.PublicKey)
-	sum := sha256.Sum256(publicKey)
-	encoded := strings.TrimRight(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]), "=")
-	nodeID := "nm1-" + strings.ToLower(encoded[:16])
+	nodeID, err := NodeIDForPublicKey(publicKey)
+	if err != nil {
+		return nil, err
+	}
 	return &Identity{NodeID: nodeID, PrivateKey: pk, PublicKey: publicKey}, nil
 }

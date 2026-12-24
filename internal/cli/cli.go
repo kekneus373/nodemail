@@ -20,6 +20,7 @@ import (
 	"nodemail/internal/scheduler"
 	"nodemail/internal/session"
 	"nodemail/internal/storage"
+	"nodemail/internal/transport"
 	"nodemail/internal/tui"
 )
 
@@ -176,6 +177,17 @@ func nodeCommand() *cobra.Command {
 			}
 			if peerAddress == "" || peerPublicKey == "" {
 				return fmt.Errorf("--address and --public-key are required")
+			}
+			publicKey, err := transport.ParsePublicKey(peerPublicKey)
+			if err != nil {
+				return fmt.Errorf("invalid peer public key: %w", err)
+			}
+			derivedNodeID, err := identity.NodeIDForPublicKey(publicKey)
+			if err != nil {
+				return fmt.Errorf("invalid peer public key: %w", err)
+			}
+			if args[0] != derivedNodeID {
+				return fmt.Errorf("node ID %q does not match peer public key (expected %q)", args[0], derivedNodeID)
 			}
 			for _, peer := range cfg.Peers {
 				if peer.NodeID == args[0] {
