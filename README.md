@@ -172,6 +172,19 @@ nodemail transfer inspect <transfer-id>
 The inspection includes direction, peer, filename, size, checksum, status,
 priority, retry count, staged path, timestamps, and the last error.
 
+### Purge the transfer database
+
+Stop the daemon, then remove all queue, history, and event records:
+
+```sh
+nodemail db purge --force
+```
+
+The `--force` flag is required. This command preserves node identity and database
+metadata, but it does not delete payload files from the spool or archive. It is
+intended for debugging and recovery scenarios where stale transfer indexes must
+be cleared.
+
 ### Run a node
 
 Start the TLS listener and automatic peer scheduler:

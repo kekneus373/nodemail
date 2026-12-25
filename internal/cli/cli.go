@@ -68,6 +68,7 @@ func rootCommand() (*cobra.Command, error) {
 	root.AddCommand(pollCommand())
 	root.AddCommand(liveCommand())
 	root.AddCommand(backupCommand())
+	root.AddCommand(dbCommand())
 	return root, nil
 }
 
@@ -596,6 +597,42 @@ func backupCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&destination, "destination", "", "backup directory")
+	return command
+}
+
+func dbCommand() *cobra.Command {
+	command := &cobra.Command{
+		Use:   "db",
+		Short: "Perform database maintenance",
+	}
+	var force bool
+	purge := &cobra.Command{
+		Use:   "purge",
+		Short: "Remove all indexed transfers",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !force {
+				return fmt.Errorf("database purge requires --force")
+			}
+			cfg, err := loadAndValidateConfig()
+			if err != nil {
+				return err
+			}
+			store, err := storage.Open(cfg.Storage.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			purged, err := store.PurgeTransfers(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Purged %d indexed transfer(s)\n", purged)
+			return nil
+		},
+	}
+	purge.Flags().BoolVar(&force, "force", false, "confirm removal of all indexed transfers")
+	command.AddCommand(purge)
 	return command
 }
 

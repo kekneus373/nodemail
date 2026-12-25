@@ -408,6 +408,32 @@ func (s *Store) RecoverInterruptedTransfers(ctx context.Context) (int, error) {
 	return int(affected), nil
 }
 
+func (s *Store) PurgeTransfers(ctx context.Context) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue_entries`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM transfer_events`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM queue_entries`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM transfer_history`); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 func (s *Store) Backup(ctx context.Context, destination string) error {
 	if err := s.db.PingContext(ctx); err != nil {
 		return err

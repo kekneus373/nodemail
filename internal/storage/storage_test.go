@@ -248,6 +248,60 @@ func TestBackupCreatesDatabaseCopy(t *testing.T) {
 	}
 }
 
+func TestPurgeTransfersPreservesMetadata(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "nodemail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	if err := store.SetMetadata(ctx, "node_id", "nm1-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RegisterOutgoing(ctx, "nm1-peer", "payload.bin", "/spool/payload", 8, "purge123", 50); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RegisterIncoming(ctx, "tr-incoming-purge", "nm1-peer", "incoming.bin", "/spool/incoming", 16, "purge456", 50); err != nil {
+		t.Fatal(err)
+	}
+
+	purged, err := store.PurgeTransfers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if purged != 2 {
+		t.Fatalf("purged = %d, want 2", purged)
+	}
+
+	queue, err := store.ListQueue(ctx, "all", "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queue) != 0 {
+		t.Fatalf("queue length after purge = %d, want 0", len(queue))
+	}
+
+	var historyCount, eventCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM transfer_history`).Scan(&historyCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM transfer_events`).Scan(&eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if historyCount != 0 || eventCount != 0 {
+		t.Fatalf("remaining history/events = %d/%d, want 0/0", historyCount, eventCount)
+	}
+
+	nodeID, err := store.GetMetadata(ctx, "node_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodeID != "nm1-test" {
+		t.Fatalf("node ID after purge = %q, want nm1-test", nodeID)
+	}
+}
+
 func TestConcurrentQueueRegistration(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "nodemail.db"))
 	if err != nil {
